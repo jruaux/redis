@@ -220,6 +220,48 @@ start_server {tags {"modules external:skip"}} {
         assert_equal [r llen l] {1}
         $rd close
     }
+
+    test {blocking RM_Call of XREAD with FILTER} {
+        r flushall
+        r xadd s 1-0 a 0
+        set rd [redis_deferring_client]
+
+        # Wakeups without a match keep the call blocked.
+        $rd do_rm_call_async xread block 0 filter {.a == 1} streams s $
+        wait_for_blocked_clients_count 1
+        r xadd s 2-0 a 0
+        assert_equal 1 [s blocked_clients]
+        r xadd s 3-0 a 1
+        set res [dict create {*}[$rd read]]
+        set stream [dict create {*}[lindex [dict get $res streams] 0]]
+        assert_equal {{3-0 {a 1}}} [dict get $stream entries]
+        assert_equal caught_up [dict get $res status]
+        wait_for_blocked_clients_count 0
+
+        # The timeout reply carries the positions reached.
+        $rd do_rm_call_async xread block 100 filter {.a == 2} streams s 0
+        set res [dict create {*}[$rd read]]
+        set stream [dict create {*}[lindex [dict get $res streams] 0]]
+        assert_equal {} [dict get $stream entries]
+        assert_equal 3-0 [dict get $stream last_scanned]
+        assert_equal timeout [dict get $res status]
+
+        # Abort a blocked call: the next calls must not see its predicate.
+        $rd client id
+        set client_id [$rd read]
+        $rd do_rm_call_async xread block 0 filter {.a == 2} streams s 0
+        wait_for_blocked_clients_count 1
+        r client kill ID $client_id
+        assert_error {*error reading reply*} {$rd read}
+        wait_for_blocked_clients_count 0
+        $rd close
+
+        for {set j 0} {$j < 3} {incr j} {
+            set res [dict create {*}[r do_rm_call_async xread filter {.a == 0} streams s 0]]
+            set stream [dict create {*}[lindex [dict get $res streams] 0]]
+            assert_equal {{1-0 {a 0}} {2-0 {a 0}}} [dict get $stream entries]
+        }
+    }
 }
 
 start_server {tags {"modules external:skip"}} {

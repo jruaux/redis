@@ -23,6 +23,17 @@
 
 #define STREAM_FILTER_DEFAULT_MAXSCAN 1000
 
+static exprstate *streamFilterCompileOrReply(client *c, robj *expr);
+
+/* Check that the FILTER expression in 'filter' is valid. On error C_ERR is
+ * returned after replying to the client. */
+int streamFilterCheckOrReply(client *c, robj *filter) {
+    exprstate *es = streamFilterCompileOrReply(c,filter);
+    if (es == NULL) return C_ERR;
+    exprFree(es);
+    return C_OK;
+}
+
 /* What stopped the search of the next matching entry. */
 #define SF_MATCH 0  /* An entry matched: its fields are ready to be emitted. */
 #define SF_END 1    /* No more entries in the requested range. */

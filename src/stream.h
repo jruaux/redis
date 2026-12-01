@@ -210,6 +210,7 @@ size_t streamReplyWithRange(client *c, stream *s, streamReplyRangeArgs *args);
 void xrangeFilteredCommand(client *c, int rev, streamID *start, streamID *end, long long count, robj *filter, long long maxscan);
 void xreadFilteredCommand(client *c, robj *filter, long long maxscan, long long count, long long maxcount, long long maxsize, int streams_arg, int streams_count, streamID *ids, int has_block, uint64_t timeout);
 int xreadFilteredResume(client *c);
+int streamFilterCheckOrReply(client *c, robj *filter);
 void xreadFilteredReplyTimeout(client *c);
 void streamFilterReleaseBlockedState(client *c);
 void streamIteratorStart(streamIterator *si, stream *s, streamID *start, streamID *end, int rev);

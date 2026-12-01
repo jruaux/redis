@@ -3007,10 +3007,14 @@ void xrangeGenericCommand(client *c, int rev) {
                     != C_OK) return;
                 if (count < 0) count = 0;
                 j++; /* Consume additional arg. */
-            } else if (strcasecmp(c->argv[j]->ptr,"FILTER") == 0 && additional >= 1) {
+            } else if (strcasecmp(c->argv[j]->ptr,"FILTER") == 0 &&
+                       additional >= 1 && filter == NULL)
+            {
                 filter = c->argv[j+1];
                 j++; /* Consume additional arg. */
-            } else if (strcasecmp(c->argv[j]->ptr,"MAXSCAN") == 0 && additional >= 1) {
+            } else if (strcasecmp(c->argv[j]->ptr,"MAXSCAN") == 0 &&
+                       additional >= 1 && maxscan == 0)
+            {
                 if (getLongLongFromObjectOrReply(c,c->argv[j+1],&maxscan,NULL)
                     != C_OK) return;
                 if (maxscan <= 0) {
@@ -3176,7 +3180,7 @@ void xreadCommand(client *c) {
                 return;
             }
             noack = 1;
-        } else if (!strcasecmp(o,"FILTER") && moreargs) {
+        } else if (!strcasecmp(o,"FILTER") && moreargs && filter == NULL) {
             if (xreadgroup) {
                 addReplyError(c,"The FILTER option is only supported by "
                                 "XREAD. You called XREADGROUP instead.");
@@ -3188,7 +3192,7 @@ void xreadCommand(client *c) {
              * examined again. */
             if (c->bstate.stream_filter && xreadFilteredResume(c)) return;
             filter = c->argv[++i];
-        } else if (!strcasecmp(o,"MAXSCAN") && moreargs) {
+        } else if (!strcasecmp(o,"MAXSCAN") && moreargs && maxscan == 0) {
             if (xreadgroup) {
                 addReplyError(c,"The MAXSCAN option is only supported by "
                                 "XREAD. You called XREADGROUP instead.");
@@ -3227,9 +3231,14 @@ void xreadCommand(client *c) {
         return;
     }
 
-    if (maxscan && filter == NULL) {
-        addReplyError(c,"MAXSCAN requires the FILTER option");
-        return;
+    if (filter != NULL || maxscan) {
+        if (filter == NULL) {
+            addReplyError(c,"MAXSCAN requires the FILTER option");
+            return;
+        }
+        /* An invalid expression is reported before anything else is looked
+         * at, including the IDs and the keys. */
+        if (streamFilterCheckOrReply(c,filter) == C_ERR) return;
     }
 
     /* Parse the IDs and resolve the group name. */

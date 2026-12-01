@@ -1348,6 +1348,29 @@ start_server {tags {"stream"}} {
         r acl deluser filteruser
     }
 
+    test {FILTER and MAXSCAN can't be given more than once} {
+        r flushall
+        r xadd s 1-0 a 1
+        assert_error {*syntax error*} {r xrange s - + FILTER 1 FILTER 0}
+        assert_error {*syntax error*} {r xrevrange s + - FILTER 1 FILTER 0}
+        assert_error {*syntax error*} {r xrange s - + FILTER 1 MAXSCAN 1 MAXSCAN 2}
+        assert_error {*syntax error*} {r xread FILTER 1 FILTER 0 STREAMS s 0}
+        assert_error {*syntax error*} {r xread FILTER 1 MAXSCAN 1 MAXSCAN 2 STREAMS s 0}
+        assert_error {*syntax error*} {r xread MAXSCAN 1 MAXSCAN 2 FILTER 1 STREAMS s 0}
+    }
+
+    test {XREAD FILTER reports an invalid expression before IDs and key types} {
+        r flushall
+        r set str x
+        assert_error {*syntax error in FILTER expression*} {r xread FILTER {.a ==} STREAMS s notanid}
+        assert_error {*syntax error in FILTER expression*} {r xread FILTER {.a ==} STREAMS str 0}
+        assert_error {*syntax error in FILTER expression*} {r xread FILTER {.a ==} STREAMS str $}
+        assert_error {*NUL*} {r xread FILTER "1\x00" STREAMS s notanid}
+        # With a valid expression the other errors are still reported.
+        assert_error {*Invalid stream ID*} {r xread FILTER 1 STREAMS s notanid}
+        assert_error {*WRONGTYPE*} {r xread FILTER 1 STREAMS str 0}
+    }
+
     test {XREAD FILTER and MAXSCAN: key extraction} {
         assert_equal {a b} [r command getkeys xread FILTER {.a == 1} MAXSCAN 5 STREAMS a b 0 0]
         assert_equal {a b} [r command getkeys xread COUNT 1 MAXSCAN 5 FILTER {.a == 1} BLOCK 0 STREAMS a b 0 0]
