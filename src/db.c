@@ -4048,6 +4048,10 @@ int xreadGetKeys(struct redisCommand *cmd, robj **argv, int argc, getKeysResult 
         } else if (!strcasecmp(arg, "streams")) {
             streams_pos = i;
             break;
+        } else if (!strcasecmp(arg, "filter")) {
+            i++; /* Skip option argument. */
+        } else if (!strcasecmp(arg, "maxscan")) {
+            i++; /* Skip option argument. */
         } else {
             break; /* Syntax error. */
         }

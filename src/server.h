@@ -1379,6 +1379,9 @@ typedef struct blockingState {
                                    is deleted or does not exist anymore */
     /* BLOCKED_LIST, BLOCKED_ZSET and BLOCKED_STREAM or any other Keys related blocking */
     dict *keys;                 /* The keys we are blocked on */
+    void *stream_filter;        /* BLOCKED_STREAM: state of an XREAD with the
+                                 * FILTER option, NULL otherwise. Opaque here,
+                                 * see stream_filter.c. */
 
     /* BLOCKED_WAIT and BLOCKED_WAITAOF */
     int numreplicas;        /* Number of replicas we are waiting for ACK. */

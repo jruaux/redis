@@ -13,13 +13,6 @@
 #include "xxhash.h"
 #include <string.h>
 
-/* Every stream item inside the listpack, has a flags field that is used to
- * mark the entry as deleted, or having the same field as the "master"
- * entry at the start of the listpack> */
-#define STREAM_ITEM_FLAG_NONE 0             /* No special flags. */
-#define STREAM_ITEM_FLAG_DELETED (1<<0)     /* Entry is deleted. Skip it. */
-#define STREAM_ITEM_FLAG_SAMEFIELDS (1<<1)  /* Same fields as master entry. */
-
 /* For stream commands that require multiple IDs
  * when the number of IDs is less than 'STREAMID_STATIC_VECTOR_LEN',
  * avoid malloc allocation.*/
@@ -2988,6 +2981,8 @@ void xrangeGenericCommand(client *c, int rev) {
     robj *endarg = rev ? c->argv[2] : c->argv[3];
     int startex = 0, endex = 0;
     size_t old_alloc = 0;
+    robj *filter = NULL;     /* FILTER expression, if any. */
+    long long maxscan = 0;   /* 0 means, no MAXSCAN argument given. */
     
     /* Parse start and end IDs. */
     if (streamParseIntervalIDOrReply(c,startarg,&startid,&startex,0) != C_OK)
@@ -3012,10 +3007,30 @@ void xrangeGenericCommand(client *c, int rev) {
                     != C_OK) return;
                 if (count < 0) count = 0;
                 j++; /* Consume additional arg. */
+            } else if (strcasecmp(c->argv[j]->ptr,"FILTER") == 0 && additional >= 1) {
+                filter = c->argv[j+1];
+                j++; /* Consume additional arg. */
+            } else if (strcasecmp(c->argv[j]->ptr,"MAXSCAN") == 0 && additional >= 1) {
+                if (getLongLongFromObjectOrReply(c,c->argv[j+1],&maxscan,NULL)
+                    != C_OK) return;
+                if (maxscan <= 0) {
+                    addReplyError(c,"MAXSCAN must be a positive integer");
+                    return;
+                }
+                j++; /* Consume additional arg. */
             } else {
                 addReplyErrorObject(c,shared.syntaxerr);
                 return;
             }
+        }
+
+        /* Filtered reads have their own implementation and reply format. */
+        if (filter) {
+            xrangeFilteredCommand(c,rev,&startid,&endid,count,filter,maxscan);
+            return;
+        } else if (maxscan) {
+            addReplyError(c,"MAXSCAN requires the FILTER option");
+            return;
         }
     }
 
@@ -3085,6 +3100,8 @@ void xreadCommand(client *c) {
     robj *groupname = NULL;
     robj *consumername = NULL;
     size_t old_alloc = 0;
+    robj *filter = NULL;    /* FILTER expression, if any. */
+    long long maxscan = 0;  /* 0 means, no MAXSCAN argument given. */
 
     /* Parse arguments. */
     for (int i = 1; i < c->argc; i++) {
@@ -3159,6 +3176,31 @@ void xreadCommand(client *c) {
                 return;
             }
             noack = 1;
+        } else if (!strcasecmp(o,"FILTER") && moreargs) {
+            if (xreadgroup) {
+                addReplyError(c,"The FILTER option is only supported by "
+                                "XREAD. You called XREADGROUP instead.");
+                return;
+            }
+            /* A client blocked in a filtered read that is served again after
+             * a wakeup continues from its saved state: the predicate is not
+             * compiled again and the entries already examined are not
+             * examined again. */
+            if (c->bstate.stream_filter && xreadFilteredResume(c)) return;
+            filter = c->argv[++i];
+        } else if (!strcasecmp(o,"MAXSCAN") && moreargs) {
+            if (xreadgroup) {
+                addReplyError(c,"The MAXSCAN option is only supported by "
+                                "XREAD. You called XREADGROUP instead.");
+                return;
+            }
+            i++;
+            if (getLongLongFromObjectOrReply(c,c->argv[i],&maxscan,NULL) != C_OK)
+                return;
+            if (maxscan <= 0) {
+                addReplyError(c,"MAXSCAN must be a positive integer");
+                return;
+            }
         } else {
             addReplyErrorObject(c,shared.syntaxerr);
             return;
@@ -3182,6 +3224,11 @@ void xreadCommand(client *c) {
      * smaller than the per-stream COUNT. */
     if (maxcount && count && maxcount < count) {
         addReplyError(c,"MAXCOUNT must be greater than or equal to COUNT");
+        return;
+    }
+
+    if (maxscan && filter == NULL) {
+        addReplyError(c,"MAXSCAN requires the FILTER option");
         return;
     }
 
@@ -3269,6 +3316,14 @@ void xreadCommand(client *c) {
         }
         if (streamParseStrictIDOrReply(c,c->argv[i],ids+id_idx,0,NULL) != C_OK)
             goto cleanup;
+    }
+
+    /* Filtered reads have their own implementation and reply format. */
+    if (filter) {
+        xreadFilteredCommand(c,filter,maxscan,count,maxcount,maxsize,
+                             streams_arg,streams_count,ids,has_block_timeout,
+                             timeout);
+        goto cleanup;
     }
 
     /* Try to serve the client synchronously. */

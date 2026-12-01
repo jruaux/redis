@@ -1,7 +1,7 @@
 {
     "XREVRANGE": {
         "summary": "Returns the messages from a stream within a range of IDs in reverse order.",
-        "complexity": "O(N) with N being the number of elements returned. If N is constant (e.g. always asking for the first 10 elements with COUNT), you can consider it O(1).",
+        "complexity": "O(N) with N being the number of elements returned. If N is constant (e.g. always asking for the first 10 elements with COUNT), you can consider it O(1). With FILTER, N is the number of entries examined (bounded by MAXSCAN).",
         "group": "stream",
         "since": "5.0.0",
         "arity": -4,
@@ -10,6 +10,10 @@
             [
                 "6.2.0",
                 "Added exclusive ranges."
+            ],
+            [
+                "8.10.0",
+                "Added the `FILTER` and `MAXSCAN` options."
             ]
         ],
         "command_flags": [
@@ -57,30 +61,104 @@
                 "name": "count",
                 "type": "integer",
                 "optional": true
+            },
+            {
+                "token": "FILTER",
+                "name": "expression",
+                "type": "string",
+                "optional": true,
+                "since": "8.10.0"
+            },
+            {
+                "token": "MAXSCAN",
+                "name": "maxscan",
+                "type": "integer",
+                "optional": true,
+                "since": "8.10.0"
             }
         ],
         "reply_schema": {
-            "description": "An array of the entries with IDs matching the specified range",
-            "type": "array",
-            "items": {
-                "type": "array",
-                "minItems": 2,
-                "maxItems": 2,
-                "items": [
-                    {
-                        "description": "Stream id",
-                        "type": "string",
-                        "pattern": "[0-9]+-[0-9]+"
-                    },
-                    {
-                        "description": "Array of field-value pairs",
+            "oneOf": [
+                {
+                    "description": "An array of the entries with IDs matching the specified range",
+                    "type": "array",
+                    "items": {
                         "type": "array",
-                        "items": {
-                            "type": "string"
-                        }
+                        "minItems": 2,
+                        "maxItems": 2,
+                        "items": [
+                            {
+                                "description": "Stream id",
+                                "type": "string",
+                                "pattern": "[0-9]+-[0-9]+"
+                            },
+                            {
+                                "description": "Array of field-value pairs",
+                                "type": "array",
+                                "items": {
+                                    "type": "string"
+                                }
+                            }
+                        ]
                     }
-                ]
-            }
+                },
+                {
+                    "description": "Reply when FILTER is given (RESP3 map).",
+                    "type": "object",
+                    "properties": {
+                        "entries": {
+                            "description": "Entries that matched the filter.",
+                            "type": "array",
+                            "items": {
+                                "type": "array",
+                                "minItems": 2,
+                                "maxItems": 2,
+                                "items": [
+                                    {
+                                        "description": "Entry ID",
+                                        "type": "string",
+                                        "pattern": "[0-9]+-[0-9]+"
+                                    },
+                                    {
+                                        "description": "Array of field-value pairs",
+                                        "type": "array",
+                                        "items": {
+                                            "type": "string"
+                                        }
+                                    }
+                                ]
+                            }
+                        },
+                        "last_scanned": {
+                            "description": "ID of the last entry examined, or null if none was examined.",
+                            "oneOf": [
+                                {
+                                    "type": "string",
+                                    "pattern": "[0-9]+-[0-9]+"
+                                },
+                                {
+                                    "type": "null"
+                                }
+                            ]
+                        },
+                        "status": {
+                            "description": "Why the scan stopped.",
+                            "oneOf": [
+                                {
+                                    "const": "exhausted"
+                                },
+                                {
+                                    "const": "count_reached"
+                                },
+                                {
+                                    "const": "budget_exhausted"
+                                }
+                            ]
+                        }
+                    },
+                    "additionalProperties": false
+                }
+            ]
         }
     }
 }
