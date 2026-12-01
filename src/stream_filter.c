@@ -204,9 +204,9 @@ static void streamFilterScanEmitEntry(client *c, streamFilterScan *scan,
  * XRANGE / XREVRANGE
  * ---------------------------------------------------------------------- */
 
-/* XRANGE and XREVRANGE with the FILTER option. 'start' and 'end' are the
- * inclusive bounds of the range, 'count' is -1 if COUNT was not given, and
- * 'maxscan' is 0 if MAXSCAN was not given.
+/* XRANGE and XREVRANGE with the FILTER or MAXSCAN option: the caller found
+ * one of them among the options, that are all parsed again here. 'start' and
+ * 'end' are the inclusive bounds of the range.
  *
  * The reply is a map:
  *
@@ -214,9 +214,44 @@ static void streamFilterScanEmitEntry(client *c, streamFilterScan *scan,
  *   last_scanned: ID of the last entry examined, or null if none was.
  *   status: exhausted | count_reached | budget_exhausted
  */
-void xrangeFilteredCommand(client *c, int rev, streamID *start, streamID *end,
-                           long long count, robj *filter, long long maxscan)
-{
+void xrangeFilteredCommand(client *c, int rev, streamID *start, streamID *end) {
+    long long count = -1;   /* -1 means, no COUNT argument given. */
+    long long maxscan = 0;  /* 0 means, no MAXSCAN argument given. */
+    robj *filter = NULL;
+
+    for (int j = 4; j < c->argc; j++) {
+        char *o = c->argv[j]->ptr;
+        int additional = c->argc-j-1;
+        if (strcasecmp(o,"COUNT") == 0 && additional >= 1) {
+            if (getLongLongFromObjectOrReply(c,c->argv[j+1],&count,NULL)
+                != C_OK) return;
+            if (count < 0) count = 0;
+            j++; /* Consume additional arg. */
+        } else if (strcasecmp(o,"FILTER") == 0 && additional >= 1 &&
+                   filter == NULL)
+        {
+            filter = c->argv[j+1];
+            j++; /* Consume additional arg. */
+        } else if (strcasecmp(o,"MAXSCAN") == 0 && additional >= 1 &&
+                   maxscan == 0)
+        {
+            if (getLongLongFromObjectOrReply(c,c->argv[j+1],&maxscan,NULL)
+                != C_OK) return;
+            if (maxscan <= 0) {
+                addReplyError(c,"MAXSCAN must be a positive integer");
+                return;
+            }
+            j++; /* Consume additional arg. */
+        } else {
+            addReplyErrorObject(c,shared.syntaxerr);
+            return;
+        }
+    }
+    if (filter == NULL) {
+        addReplyError(c,"MAXSCAN requires the FILTER option");
+        return;
+    }
+
     exprstate *expr = streamFilterCompileOrReply(c,filter);
     if (expr == NULL) return;
 

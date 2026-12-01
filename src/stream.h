@@ -207,7 +207,7 @@ void freeStream(stream *s);
 unsigned long streamLength(const robj *subject);
 size_t streamReplyWithRange(client *c, stream *s, streamReplyRangeArgs *args);
 /* Filtered reads (stream_filter.c). */
-void xrangeFilteredCommand(client *c, int rev, streamID *start, streamID *end, long long count, robj *filter, long long maxscan);
+void xrangeFilteredCommand(client *c, int rev, streamID *start, streamID *end);
 void xreadFilteredCommand(client *c, robj *filter, long long maxscan, long long count, long long maxcount, long long maxsize, int streams_arg, int streams_count, streamID *ids, int has_block, uint64_t timeout);
 int xreadFilteredResume(client *c);
 int streamFilterCheckOrReply(client *c, robj *filter);
