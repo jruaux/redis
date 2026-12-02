@@ -53,6 +53,7 @@ static void idmpEvictOldestEntry(stream *s, idmpProducer *producer);
 /* Forward declarations for PEL time list functions */
 static void pelListInsertAfter(streamCG *cg, streamNACK *after, streamNACK *nack);
 static void pelListInsertAtTail(streamCG *cg, streamNACK *nack);
+static void pelListInsertChainSorted(streamCG *cg, streamNACK *first, streamNACK *last);
 static void pelListUpdate(streamCG *cg, streamNACK *nack, mstime_t new_delivery_time);
 
 /* Forward declarations for the INFO Streams samplers */
@@ -2142,9 +2143,8 @@ static inline void streamPropagateXCLAIMCopyFree(int dbid, robj *key, robj *grou
     alsoPropagate(dbid,argv,14,PROPAGATE_AOF|PROPAGATE_REPL);
 }
 
-/* Propagate an XACK command to AOF and replicas. Used when a PEL entry is
- * removed implicitly (e.g. entry no longer exists during XCLAIM/XAUTOCLAIM)
- * and the NACK has no consumer, so XCLAIM propagation is not applicable. */
+/* Propagate an XACK command to AOF and replicas for implicit PEL cleanup.
+ * Used by XREADGROUP CLAIM and for unowned entries in XCLAIM/XAUTOCLAIM. */
 static inline void streamPropagateXACK(int dbid, robj *key, robj *groupname, robj *id) {
     robj *argv[4];
     argv[0] = shared.xack;
@@ -2152,6 +2152,24 @@ static inline void streamPropagateXACK(int dbid, robj *key, robj *groupname, rob
     argv[2] = groupname;
     argv[3] = id;
     alsoPropagate(dbid,argv,4,PROPAGATE_AOF|PROPAGATE_REPL);
+}
+
+/* Remove a pending reference to a deleted stream entry. Propagate as XACK
+ * when spi is provided. The caller handles iteration, budgets and accounting. */
+static void streamCleanupDeletedPEL(stream *s, streamCG *group, streamNACK *nack,
+                                   int dbid, streamPropInfo *spi) {
+    unsigned char buf[sizeof(streamID)];
+    streamEncodeID(buf, &nack->id);
+    if (spi) {
+        robj *idarg = createObjectFromStreamID(&nack->id);
+        streamPropagateXACK(dbid,spi->keyname,spi->groupname,idarg);
+        decrRefCount(idarg);
+    }
+    pelListUnlink(group, nack);
+    raxRemove(group->pel,buf,sizeof(buf),NULL);
+    if (nack->consumer)
+        raxRemove(nack->consumer->pel,buf,sizeof(buf),NULL);
+    streamDestroyNACK(s, nack, buf);
 }
 
 /* As a result of an explicit XCLAIM or XREADGROUP command, new entries
@@ -2225,6 +2243,18 @@ void streamPropagateConsumerCreation(client *c, robj *key, robj *groupname, sds 
  * transaction the baseline is 0. */
 static inline int streamReplyMaxsizeReached(client *c, long long maxsize, size_t emitted) {
     return maxsize && emitted > 0 && c->net_output_bytes_curr_cmd >= (size_t)maxsize;
+}
+
+/* Return the milliseconds elapsed from 't' to 'now', or 0 if 't' is not in
+ * the past. 't' is later than 'now' after the wall clock goes back. The RDB
+ * loader rejects negative times, but the difference is still saturated at
+ * LLONG_MAX, so it can never overflow. */
+static inline mstime_t streamElapsedTime(mstime_t now, mstime_t t) {
+    mstime_t elapsed;
+    if (t >= now) return 0;
+    /* t < now, so the subtraction can only overflow upwards. */
+    if (sub_overflow_ll(now, t, &elapsed)) return LLONG_MAX;
+    return elapsed;
 }
 
 /* Send the stream items in the specified range to the client 'c'. The range
@@ -2334,26 +2364,22 @@ size_t streamReplyWithRange(client *c, stream *s, streamReplyRangeArgs *args) {
     if (group && min_idle_time != -1) {
         arraylen_ptr = addReplyDeferredLen(c);
         /* Scan and process the group's pending entries list (PEL) in a single loop.
-         * To prevent a dead loop caused by pelListUpdate() moving elements from the
-         * beginning to the end of the list, we store the current tail pointer before
-         * processing. We iterate only up to this pre-determined boundary, ensuring we
-         * never process entries that are added or moved during iteration.
+         * Claimed entries are moved to a local chain and put back after the
+         * loop (see below).
          *
          * The iteration can terminate early when:
          * 1. We find an entry that hasn't been idle long enough
          * 2. We've processed enough entries to satisfy the count limit
-         * 3. We reach the pre-stored tail boundary */
-        
-        /* Store the current tail to prevent infinite loops */
-        streamNACK *tail = group->pel_time_tail;
+         * 3. We reach the end of the list */
+        streamNACK *claimed_head = NULL, *claimed_tail = NULL;
         size_t processed = 0;
         
         streamNACK *nack = group->pel_time_head;
         while (nack) {
-            /* Capture next pointer BEFORE modifications (pelListUpdate may reorder) */
+            /* Capture next pointer BEFORE unlinking the entry */
             streamNACK *next = nack->pel_next;
             
-            uint64_t idle = cmd_time_snapshot - nack->delivery_time;
+            uint64_t idle = streamElapsedTime(cmd_time_snapshot, nack->delivery_time);
             if (idle < (uint64_t)min_idle_time) break;
 
             if (streamReplyMaxsizeReached(c, maxsize, emitted_before + arraylen))
@@ -2392,7 +2418,21 @@ size_t streamReplyWithRange(client *c, stream *s, streamReplyRangeArgs *args) {
                     raxInsert(consumer->pel,buf,sizeof(buf),nack,NULL);
                 }
                 nack->delivery_count += nack->delivery_count == LLONG_MAX ? 0 : 1;
-                pelListUpdate(group, nack, cmd_time_snapshot); /* Moves element from beginning to end of list */
+
+                /* Unlink the entry from the time list and append it to a local
+                 * chain of claimed entries, so the walk never visits it again.
+                 * It can't be reinserted right away: if the list ends with
+                 * entries whose delivery time is in the future, it would be
+                 * sorted in front of them, and the walk would reach it again.
+                 * The chain is spliced back in time order after the walk. */
+                pelListUnlink(group, nack);
+                nack->delivery_time = cmd_time_snapshot;
+                nack->pel_prev = claimed_tail;
+                if (claimed_tail)
+                    claimed_tail->pel_next = nack;
+                else
+                    claimed_head = nack;
+                claimed_tail = nack;
 
                 consumer->active_time = cmd_time_snapshot;
 
@@ -2411,12 +2451,17 @@ size_t streamReplyWithRange(client *c, stream *s, streamReplyRangeArgs *args) {
                     streamIteratorStop(&si);
                     break;
                 }
+            } else if (args->pel_cleanup_budget && *args->pel_cleanup_budget) {
+                /* Remove references to deleted entries and propagate as XACK.
+                 * Do not increment propCount: XACK does not create a consumer,
+                 * so it must not suppress explicit consumer creation. */
+                streamCleanupDeletedPEL(s, group, nack, db_id, spi);
+                (*args->pel_cleanup_budget)--;
             }
             streamIteratorStop(&si);
-            
-            /* Advance to next, stopping if we reached the tail */
-            nack = (nack == tail) ? NULL : next;
+            nack = next;
         }
+        pelListInsertChainSorted(group, claimed_head, claimed_tail);
     }
     /* If the client is asking for some history, we serve it using a
      * different function, so that we return entries *solely* from its
@@ -3071,6 +3116,7 @@ void xlenCommand(client *c) {
  * This is useful because while XREAD is a read command and can be called
  * on slaves, XREADGROUP is not. */
 #define XREAD_BLOCKED_DEFAULT_COUNT 1000
+#define XREADGROUP_PEL_CLEANUP_MAX 100
 
 /* The command is compiled twice, specialised on the constant 'filtering':
  * xreadCommand() does not know the FILTER and MAXSCAN options at all, so a
@@ -3348,6 +3394,12 @@ void xreadGenericCommand(client *c, const int filtering) {
     /* Compute an absolute threshold by adding the bytes already accumulated
      * (non-zero inside MULTI/EXEC) to MAXSIZE. Zero means "no limit". */
     long long maxsize_threshold = maxsize ? maxsize + c->net_output_bytes_curr_cmd : 0;
+    /* Bound deletion and propagation work across both PEL walks and all streams.
+     * COUNT still limits delivered messages independently. Once this budget is
+     * exhausted, keep skipping deleted entries to preserve read/block behavior. */
+    size_t pel_cleanup_budget = XREADGROUP_PEL_CLEANUP_MAX;
+    if (count && (size_t)count < pel_cleanup_budget)
+        pel_cleanup_budget = count;
     for (int i = 0; i < streams_count; i++) {
         /* Stop scanning further streams once a cumulative limit is reached.
          * At least the first stream is always served, so a single message
@@ -3372,14 +3424,29 @@ void xreadGenericCommand(client *c, const int filtering) {
             /* If min_idle_time is set we need to check is there any pending
              * message in the PEL idle enough to be claimed. Also we need to 
              * get the minimum delivery time in the PEL, in order to use it 
-             * later if block option is set. */
-            if (min_idle_time != -1) {
+             * later if block option is set.
+             * Only do this for the special ">" ID (both components UINT64_MAX):
+             * this scan now removes deleted entries from the PEL, while history
+             * reads must retain them and return their IDs with null payloads. */
+            if (min_idle_time != -1 && gt->ms == UINT64_MAX && gt->seq == UINT64_MAX) {
                 streamNACK *nack = groups[i]->pel_time_head;
-                /* Iterate through PEL entries to find the first one that exists */
+                if (server.memory_tracking_enabled)
+                    old_alloc = kvobjAllocSize(o);
+                int64_t old_pel = streamCGroupSample(groups[i], STREAM_DISTRIB_CGROUPS_PEL);
+                int cleaned = 0;
+                /* Clean deleted entries before deciding whether to serve or block,
+                 * including when no live pending entries remain. */
                 while (nack) {
-                    /* Skip entries that don't exist in the stream anymore */
                     if (!streamEntryExists(s, &nack->id)) {
-                        nack = nack->pel_next;
+                        streamNACK *next = nack->pel_next;
+                        if (!pel_cleanup_budget) {
+                            nack = next;
+                            continue;
+                        }
+                        streamCleanupDeletedPEL(s, groups[i], nack, c->db->id, &spi);
+                        pel_cleanup_budget--;
+                        cleaned = 1;
+                        nack = next;
                         continue;
                     }
 
@@ -3387,11 +3454,17 @@ void xreadGenericCommand(client *c, const int filtering) {
                         min_pel_delivery_time = nack->delivery_time;
                     }
 
-                    uint64_t idle = commandTimeSnapshot() - nack->delivery_time;
+                    uint64_t idle = streamElapsedTime(commandTimeSnapshot(), nack->delivery_time);
                     if (idle >= (uint64_t)min_idle_time) {
                         serve_claimed = 1;
                     }
                     break; /* Found a valid entry, stop searching */
+                }
+                if (cleaned) {
+                    server.dirty++;
+                    streamUpdateCGStat(c->db, groups[i], STREAM_DISTRIB_CGROUPS_PEL, old_pel);
+                    if (server.memory_tracking_enabled)
+                        updateSlotAllocSize(c->db,getKeySlot(spi.keyname->ptr),o,old_alloc,kvobjAllocSize(o));
                 }
             }
 
@@ -3498,6 +3571,7 @@ void xreadGenericCommand(client *c, const int filtering) {
                 .group = groups ? groups[i] : NULL, .consumer = consumer,
                 .flags = flags, .spi = &spi, .propCount = &propCount,
                 .maxsize = maxsize_threshold, .emitted_before = total_entries,
+                .pel_cleanup_budget = &pel_cleanup_budget,
             };
             /* New deliveries (XREADGROUP without NOACK) add entries to this
              * group's PEL; snapshot it around the read for INFO Streams. */
@@ -4838,7 +4912,7 @@ void xpendingCommand(client *c) {
             streamNACK *nack = ri.data;
 
             if (nack->consumer && minidle) {
-                mstime_t this_idle = now - nack->delivery_time;
+                mstime_t this_idle = streamElapsedTime(now, nack->delivery_time);
                 if (this_idle < minidle) continue;
             }
 
@@ -4862,8 +4936,7 @@ void xpendingCommand(client *c) {
             /* Milliseconds elapsed since last delivery (-1 if unowned / NACKed). */
             mstime_t elapsed;
             if (nack->consumer) {
-                elapsed = now - nack->delivery_time;
-                if (elapsed < 0) elapsed = 0;
+                elapsed = streamElapsedTime(now, nack->delivery_time);
             } else {
                 elapsed = -1;
             }
@@ -5003,7 +5076,7 @@ void xclaimCommand(client *c) {
             if (getLongLongFromObjectOrReply(c,c->argv[j],&deliverytime,
                 "Invalid IDLE option argument for XCLAIM")
                 != C_OK) goto cleanup;
-            deliverytime = now - deliverytime;
+            deliverytime = deliverytime < 0 ? now : now - deliverytime;
         } else if (!strcasecmp(opt,"TIME") && moreargs) {
             j++;
             if (getLongLongFromObjectOrReply(c,c->argv[j],&deliverytime,
@@ -5114,7 +5187,7 @@ void xclaimCommand(client *c) {
              * case there was no pre-existing entry and minidle should
              * be ignored, but in that case nack->consumer is NULL. */
             if (nack->consumer && minidle) {
-                mstime_t this_idle = now - nack->delivery_time;
+                mstime_t this_idle = streamElapsedTime(now, nack->delivery_time);
                 if (this_idle < minidle) continue;
             }
 
@@ -5397,7 +5470,7 @@ void xautoclaimCommand(client *c) {
         }
 
         if (nack->consumer && minidle) {
-            mstime_t this_idle = now - nack->delivery_time;
+            mstime_t this_idle = streamElapsedTime(now, nack->delivery_time);
             if (this_idle < minidle)
                 continue;
         }
@@ -6039,9 +6112,8 @@ NULL
         mstime_t now = commandTimeSnapshot();
         while(raxNext(&ri)) {
             streamConsumer *consumer = ri.data;
-            mstime_t inactive = consumer->active_time != -1 ? now - consumer->active_time : consumer->active_time;
-            mstime_t idle = now - consumer->seen_time;
-            if (idle < 0) idle = 0;
+            mstime_t inactive = consumer->active_time != -1 ? streamElapsedTime(now, consumer->active_time) : -1;
+            mstime_t idle = streamElapsedTime(now, consumer->seen_time);
 
             addReplyMapLen(c,4);
             addReplyBulkCString(c,"name");
@@ -6363,6 +6435,34 @@ void pelListInsertSorted(streamCG *cg, streamNACK *nack) {
     }
 
     pelListInsertAfter(cg, curr, nack);
+}
+
+/* Insert the chain first..last, linked through pel_prev/pel_next, in sorted
+ * order by delivery_time. All entries in the chain must have the same
+ * delivery_time, so a single scan from the tail finds the insertion point
+ * for the whole chain. Like pelListInsertSorted(), the NACK zone is skipped.
+ * Does nothing if 'first' is NULL. */
+static void pelListInsertChainSorted(streamCG *cg, streamNACK *first, streamNACK *last) {
+    if (!first) return;
+
+    streamNACK *boundary = cg->pel_nack_tail;
+    streamNACK *curr = cg->pel_time_tail;
+    while (curr != boundary && curr->delivery_time > first->delivery_time) {
+        curr = curr->pel_prev;
+    }
+
+    /* Splice the chain after 'curr', or at the head if 'curr' is NULL. */
+    streamNACK *next = curr ? curr->pel_next : cg->pel_time_head;
+    first->pel_prev = curr;
+    last->pel_next = next;
+    if (next)
+        next->pel_prev = last;
+    else
+        cg->pel_time_tail = last;
+    if (curr)
+        curr->pel_next = first;
+    else
+        cg->pel_time_head = first;
 }
 
 /* Insert a NACKed entry at the end of the NACK zone (head region of the PEL
