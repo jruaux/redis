@@ -40,7 +40,9 @@ typedef struct exprtoken {
     int refcount;           // Reference counting for memory reclaiming.
     int token_type;         // Token type of the just parsed token.
     int offset;             // Chars offset in expression.
-    union {
+    /* The anonymous union is C11: the server is also built as pedantic C99
+     * with old compilers, where it is accepted as an extension. */
+    __extension__ union {
         double num;         // Value for EXPR_TOKEN_NUM.
         struct {
             char *start;    // String pointer for EXPR_TOKEN_STR / SELECTOR.
