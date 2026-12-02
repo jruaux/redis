@@ -61,9 +61,14 @@ typedef struct exprstate exprstate;
 /* The resolver returns an owned token, or NULL to reject the entry.
  * Borrowed string bytes must remain valid for the duration of exprRun(). */
 typedef exprtoken *(*exprResolver)(void *privdata, const char *field, size_t len);
+/* The engine is also built into the vector sets module when that is a
+ * separate shared object: keep the symbols out of the dynamic symbol tables,
+ * so that a module and the server can never resolve to each other's copy. */
+#pragma GCC visibility push(hidden)
 exprstate *exprCompile(const char *expr, int *errpos);
 int exprRun(exprstate *es, exprResolver resolver, void *privdata);
 void exprFree(exprstate *es);
 exprtoken *exprNewToken(int type);
 void exprTokenRelease(exprtoken *t);
+#pragma GCC visibility pop
 #endif

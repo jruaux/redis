@@ -56,7 +56,7 @@ static exprstate *streamFilterCompileOrReply(client *c, robj *expr) {
     exprstate *es = exprCompile(str,&errpos);
     if (es == NULL) {
         if (errpos < 0 || (size_t)errpos >= len) errpos = 0;
-        addReplyErrorFormat(c,"syntax error in FILTER expression near: %s",
+        addReplyErrorFormat(c,"syntax error in FILTER expression near: %.64s",
                             str+errpos);
     }
     return es;
@@ -397,7 +397,7 @@ static void xreadFilteredServe(client *c, streamFilterRead *fr) {
     /* MAXSIZE is checked against the output bytes of the command, that are
      * not zero at this point inside MULTI/EXEC. */
     long long maxsize = fr->maxsize ?
-                        fr->maxsize + (long long)c->net_output_bytes_curr_cmd : 0;
+                        fr->maxsize + c->net_output_bytes_curr_cmd : 0;
 
     for (int i = 0; i < fr->streams_count && fr->budget > 0; i++) {
         /* A cumulative limit already reached leaves the next streams

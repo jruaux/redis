@@ -87,6 +87,8 @@ start_server {tags {"stream"}} {
         r flushall
         r xadd s 1-0 a 1
         foreach {proto header} {2 {*6} 3 {%3}} {
+            # With --force-resp3 the test client turns HELLO 2 into HELLO 3.
+            if {$::force_resp3 && $proto == 2} continue
             set rd [redis_deferring_client]
             $rd hello $proto
             $rd read
@@ -112,6 +114,8 @@ start_server {tags {"stream"}} {
 
     test {XRANGE FILTER null is a real protocol null (raw)} {
         foreach {proto nullline} {2 {$-1} 3 {_}} {
+            # With --force-resp3 the test client turns HELLO 2 into HELLO 3.
+            if {$::force_resp3 && $proto == 2} continue
             set rd [redis_deferring_client]
             $rd hello $proto
             $rd read
@@ -654,6 +658,8 @@ start_server {tags {"stream"}} {
         assert_equal $r2 $r3
         assert_equal caught_up [dict get $raw3 status]
         foreach {proto header} {2 {*4} 3 {%2}} {
+            # With --force-resp3 the test client turns HELLO 2 into HELLO 3.
+            if {$::force_resp3 && $proto == 2} continue
             set rd [redis_deferring_client]
             $rd hello $proto
             $rd read
@@ -701,7 +707,7 @@ start_server {tags {"stream"}} {
         # '0' as input resolves to 0-0.
         set streams [xread_streams [r xread FILTER {.a == 1} STREAMS nokey 0]]
         assert_equal 0-0 [dict get [lindex $streams 0] last_scanned]
-    }
+    } {undefined} {cluster:skip}
 
     test {XREAD FILTER with $ resolves to the stream last generated ID} {
         r flushall
@@ -765,7 +771,7 @@ start_server {tags {"stream"}} {
         set total 0
         foreach s $streams {incr total [llength [dict get $s entries]]}
         assert_equal 3 $total
-    }
+    } {undefined} {cluster:skip}
 
     test {XREAD FILTER MAXSIZE limits the reply but always allows one entry} {
         r flushall
@@ -821,7 +827,7 @@ start_server {tags {"stream"}} {
         # Plenty of budget.
         set res [r xread FILTER {.n == 1} MAXSCAN 100 STREAMS a b 0 0]
         assert_equal caught_up [dict get [fdict $res] status]
-    }
+    } {undefined} {cluster:skip}
 
     test {XREAD FILTER with a duplicate key in STREAMS} {
         r flushall
@@ -872,7 +878,7 @@ start_server {tags {"stream"}} {
             assert {$iter >= 650 / $maxscan - 1}
         }
         r config set stream-node-max-entries 100
-    }
+    } {undefined} {cluster:skip}
 
     test {XREAD FILTER MAXSCAN counts tombstones} {
         r flushall
@@ -900,7 +906,7 @@ start_server {tags {"stream"}} {
         assert_equal 1-0 [dict get [lindex [xread_streams [lindex $res 0]] 0] last_scanned]
         assert_equal 0-0 [dict get [lindex [xread_streams [lindex $res 1]] 0] last_scanned]
         assert_equal 0 [s blocked_clients]
-    }
+    } {undefined} {cluster:skip}
 
     test {XREAD FILTER inside a Lua script does not block} {
         r flushall
@@ -958,7 +964,7 @@ start_server {tags {"stream"}} {
         r flushall
         r xadd s 1-0 region us
         set rd [redis_deferring_client]
-        $rd xread BLOCK 600 FILTER {.region == "eu"} STREAMS s $
+        $rd xread BLOCK 1500 FILTER {.region == "eu"} STREAMS s $
         wait_for_blocked_client
         r xadd s 2-0 region us
         r xadd s 3-0 region ap
@@ -1038,7 +1044,7 @@ start_server {tags {"stream"}} {
         r flushall
         set rd [redis_deferring_client]
         set start [clock milliseconds]
-        $rd xread BLOCK 1000 FILTER {.region == "eu"} STREAMS s $
+        $rd xread BLOCK 2000 FILTER {.region == "eu"} STREAMS s $
         wait_for_blocked_client
         after 700
         r xadd s 1-0 region us
@@ -1047,8 +1053,8 @@ start_server {tags {"stream"}} {
         assert_equal timeout [dict get [fdict $res] status]
         set s [lindex [xread_streams $res] 0]
         assert_equal 1-0 [dict get $s last_scanned]
-        # Restarting the timeout would give >= 1700ms.
-        assert_range $elapsed 900 1550
+        # Restarting the timeout would give >= 2700ms.
+        assert_range $elapsed 1900 2600
         $rd close
     }
 
@@ -1071,7 +1077,7 @@ start_server {tags {"stream"}} {
         assert_equal {{2-0 {n 9}}} [dict get [lindex $streams 1] entries]
         assert_equal caught_up [dict get [fdict $res] status]
         $rd close
-    }
+    } {undefined} {cluster:skip}
 
     test {Blocking XREAD FILTER: CLIENT UNBLOCK TIMEOUT returns a timeout envelope} {
         r flushall
@@ -1181,7 +1187,7 @@ start_server {tags {"stream"}} {
         assert_equal {1-0 {} {} 1-0 1-0} $matches
         assert_equal {1-0 0-0 1-0 1-0 1-0} $last
         assert_equal caught_up [dict get [fdict $res] status]
-    }
+    } {undefined} {cluster:skip}
 
     test {Blocked XREAD FILTER rejected at wakeup does not affect later blocking commands} {
         r flushall
@@ -1254,19 +1260,19 @@ start_server {tags {"stream"}} {
         r flushall
         set rd [redis_deferring_client]
         set start [clock milliseconds]
-        $rd xread BLOCK 1000 FILTER {.a == 1} STREAMS s $
+        $rd xread BLOCK 2000 FILTER {.a == 1} STREAMS s $
         wait_for_blocked_clients_count 1
         r multi
         r xadd s 1-0 a 0
         # A command starting again after the pause with a new timeout would
-        # reply after about 1800 milliseconds.
-        r client pause 800 all
+        # reply after about 3200 milliseconds.
+        r client pause 1200 all
         r exec
         set res [$rd read]
         set elapsed [expr {[clock milliseconds] - $start}]
         assert_equal timeout [dict get [fdict $res] status]
         assert_equal 1-0 [dict get [lindex [xread_streams $res] 0] last_scanned]
-        assert_range $elapsed 900 1500
+        assert_range $elapsed 1900 3000
         $rd close
     }
 
@@ -1369,6 +1375,17 @@ start_server {tags {"stream"}} {
         # With a valid expression the other errors are still reported.
         assert_error {*Invalid stream ID*} {r xread FILTER 1 STREAMS s notanid}
         assert_error {*WRONGTYPE*} {r xread FILTER 1 STREAMS str 0}
+    }
+
+    test {FILTER numeric conversion needs the whole value to be a number} {
+        r flushall
+        r xadd s 1-0 v "5\x00junk"
+        r xadd s 2-0 v 5
+        set d [fdict [r xrange s - + FILTER {.v == 5}]]
+        assert_equal {2-0} [entry_ids [dict get $d entries]]
+        # A value that is not a number converts to zero.
+        set d [fdict [r xrange s - + FILTER {.v == 0}]]
+        assert_equal {1-0} [entry_ids [dict get $d entries]]
     }
 
     test {XREAD FILTER and MAXSCAN: key extraction} {

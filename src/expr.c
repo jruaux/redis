@@ -44,6 +44,9 @@
 #define exprAssert assert
 #endif
 
+/* See expr.h: nothing defined here is exported. */
+#pragma GCC visibility push(hidden)
+
 /* Simple stack of expr tokens. This is used both to represent the stack
  * of values and the stack of operands during VM execution. */
 typedef struct exprstack {
@@ -655,7 +658,9 @@ double exprTokenToNum(exprtoken *t) {
         buf[t->str.len] = '\0';
         char *endptr;
         double val = strtod(buf, &endptr);
-        return *endptr == '\0' ? val : 0;
+        /* The whole string must be a number: this also rules out a
+         * number followed by a NUL byte and more data. */
+        return endptr == buf + t->str.len ? val : 0;
     } else {
         return 0;
     }
@@ -844,3 +849,5 @@ int exprRun(exprstate *es, exprResolver resolver, void *privdata) {
     exprTokenRelease(final);
     return retval;
 }
+
+#pragma GCC visibility pop
