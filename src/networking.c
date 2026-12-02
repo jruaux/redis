@@ -2385,6 +2385,7 @@ void freeClient(client *c) {
     resetClientCommandDuration(c);
     if (c->flags & CLIENT_BLOCKED) unblockClient(c, 1);
     dictRelease(c->bstate.keys);
+    if (c->bstate.stream_filter) streamFilterReleaseBlockedState(c);
 
     /* UNWATCH all the keys */
     unwatchAllKeys(c);
@@ -3178,8 +3179,13 @@ static inline void resetClientInternal(client *c, int num_pcmds_to_free) {
     c->cur_script = NULL;
     c->slot = -1;
     c->cluster_compatibility_check_slot = -2;
-    if (c->flags & CLIENT_EXECUTING_COMMAND)
+    if (c->flags & CLIENT_EXECUTING_COMMAND) {
+        /* The flag is still set here only for a command that blocked and is
+         * not going to be executed again: if it was an XREAD with the FILTER
+         * option, the state it left to continue from is no longer needed. */
+        if (c->bstate.stream_filter) streamFilterReleaseBlockedState(c);
         c->flags &= ~CLIENT_EXECUTING_COMMAND;
+    }
 
     /* Make sure the duration has been recorded to some command. */
     serverAssert(c->duration == 0);

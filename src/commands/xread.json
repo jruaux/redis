@@ -9,6 +9,10 @@
             [
                 "8.10.0",
                 "Added the `MAXCOUNT` and `MAXSIZE` options."
+            ],
+            [
+                "8.10.0",
+                "Added the `FILTER` and `MAXSCAN` options."
             ]
         ],
         "get_keys_function": "xreadGetKeys",
@@ -70,6 +74,20 @@
                 "optional": true
             },
             {
+                "token": "FILTER",
+                "name": "expression",
+                "type": "string",
+                "optional": true,
+                "since": "8.10.0"
+            },
+            {
+                "token": "MAXSCAN",
+                "name": "maxscan",
+                "type": "integer",
+                "optional": true,
+                "since": "8.10.0"
+            },
+            {
                 "name": "streams",
                 "token": "STREAMS",
                 "type": "block",
@@ -122,6 +140,72 @@
                 {
                     "description": "If BLOCK option is given, and a timeout occurs, or there is no stream we can serve",
                     "type": "null"
+                },
+                {
+                    "description": "Reply when FILTER is given (RESP3 map).",
+                    "type": "object",
+                    "properties": {
+                        "streams": {
+                            "description": "Per-stream results.",
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "key": {
+                                        "description": "Stream key name.",
+                                        "type": "string"
+                                    },
+                                    "entries": {
+                                        "description": "Entries that matched the filter.",
+                                        "type": "array",
+                                        "items": {
+                                            "type": "array",
+                                            "minItems": 2,
+                                            "maxItems": 2,
+                                            "items": [
+                                                {
+                                                    "description": "Entry ID",
+                                                    "type": "string",
+                                                    "pattern": "[0-9]+-[0-9]+"
+                                                },
+                                                {
+                                                    "description": "Array of field-value pairs",
+                                                    "type": "array",
+                                                    "items": {
+                                                        "type": "string"
+                                                    }
+                                                }
+                                            ]
+                                        }
+                                    },
+                                    "last_scanned": {
+                                        "description": "ID of the last entry examined.",
+                                        "type": "string",
+                                        "pattern": "[0-9]+-[0-9]+"
+                                    }
+                                },
+                                "additionalProperties": false
+                            }
+                        },
+                        "status": {
+                            "description": "Why the read stopped.",
+                            "oneOf": [
+                                {
+                                    "const": "caught_up"
+                                },
+                                {
+                                    "const": "result_limit"
+                                },
+                                {
+                                    "const": "budget_exhausted"
+                                },
+                                {
+                                    "const": "timeout"
+                                }
+                            ]
+                        }
+                    },
+                    "additionalProperties": false
                 }
             ]
         }

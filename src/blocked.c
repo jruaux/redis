@@ -62,6 +62,7 @@ void initClientBlockingState(client *c) {
     c->bstate.btype = BLOCKED_NONE;
     c->bstate.timeout = 0;
     c->bstate.keys = dictCreate(&objectKeyHeapPointerValueDictType);
+    c->bstate.stream_filter = NULL;
     c->bstate.numreplicas = 0;
     c->bstate.reploffset = 0;
     c->bstate.unblock_on_nokey = 0;
@@ -249,7 +250,10 @@ void replyToBlockedClientTimedOut(client *c) {
         c->bstate.btype == BLOCKED_LIST_NONEMPTY ||
         c->bstate.btype == BLOCKED_ZSET ||
         c->bstate.btype == BLOCKED_STREAM) {
-        addReplyNullArray(c);
+        if (c->bstate.stream_filter)
+            xreadFilteredReplyTimeout(c);
+        else
+            addReplyNullArray(c);
         updateStatsOnUnblock(c, 0, 0, 0);
     } else if (c->bstate.btype == BLOCKED_WAIT) {
         addReplyLongLong(c,replicationCountAcksByOffset(c->bstate.reploffset));

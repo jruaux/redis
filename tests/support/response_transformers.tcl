@@ -76,8 +76,19 @@ proc transform_zpopmin_zpopmax {argv response} {
     return $response
 }
 
+# XREAD with the FILTER option replies with an envelope that is a map in
+# RESP3 and a flat array in RESP2: the default conversion already gives the
+# RESP2 form. Without FILTER the RESP3 map becomes an array of tuples.
+proc transform_xread_command {argv response} {
+    foreach ele [lrange $argv 1 end] {
+        if {[string compare -nocase $ele "STREAMS"] == 0} break
+        if {[string compare -nocase $ele "FILTER"] == 0} {return $response}
+    }
+    return [transform_map_to_tuple_array $argv $response]
+}
+
 set ::transformer_funcs {
-    XREAD transform_map_to_tuple_array
+    XREAD transform_xread_command
     XREADGROUP transform_map_to_tuple_array
     HRANDFIELD transform_hrandfield_command
     ZRANDMEMBER transform_zset_withscores_command

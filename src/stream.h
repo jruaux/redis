@@ -58,6 +58,13 @@ typedef struct stream {
     uint64_t iids_duplicates; /* All time count of duplicate IIDs detected. */
 } stream;
 
+/* Every stream item inside the listpack, has a flags field that is used to
+ * mark the entry as deleted, or having the same field as the "master"
+ * entry at the start of the listpack> */
+#define STREAM_ITEM_FLAG_NONE 0             /* No special flags. */
+#define STREAM_ITEM_FLAG_DELETED (1<<0)     /* Entry is deleted. Skip it. */
+#define STREAM_ITEM_FLAG_SAMEFIELDS (1<<1)  /* Same fields as master entry. */
+
 /* We define an iterator to iterate stream items in an abstract way, without
  * caring about the radix tree + listpack representation. Technically speaking
  * the iterator is only used inside streamReplyWithRange(), so could just
@@ -201,6 +208,25 @@ stream *streamNew(void);
 void freeStream(stream *s);
 unsigned long streamLength(const robj *subject);
 size_t streamReplyWithRange(client *c, stream *s, streamReplyRangeArgs *args);
+/* Filtered reads (stream_filter.c). */
+struct exprstate;
+void xrangeFilteredCommand(client *c, int rev, streamID *start, streamID *end);
+void xreadFilteredCommand(client *c, struct exprstate *expr, long long maxscan, long long count, long long maxcount, long long maxsize, int streams_arg, int streams_count, streamID *ids, int has_block, uint64_t timeout);
+int xreadFilteredResume(client *c);
+struct exprstate *streamFilterCompileOrReply(client *c, robj *expr);
+void addReplyStreamID(client *c, streamID *id);
+
+/* Returns non-zero if the MAXSIZE byte budget has been reached. 'maxsize' is the
+ * budget (0 = no limit) and 'emitted' the entries emitted so far; the budget is
+ * only enforced after at least one entry, so a single oversized message can still
+ * exceed it. 'maxsize' already includes the output-bytes baseline (output bytes at
+ * serve-start), so earlier commands in the same MULTI/EXEC don't count; outside a
+ * transaction the baseline is 0. */
+static inline int streamReplyMaxsizeReached(client *c, long long maxsize, size_t emitted) {
+    return maxsize && emitted > 0 && c->net_output_bytes_curr_cmd >= (size_t)maxsize;
+}
+void xreadFilteredReplyTimeout(client *c);
+void streamFilterReleaseBlockedState(client *c);
 void streamIteratorStart(streamIterator *si, stream *s, streamID *start, streamID *end, int rev);
 int streamIteratorGetID(streamIterator *si, streamID *id, int64_t *numfields);
 void streamIteratorGetField(streamIterator *si, unsigned char **fieldptr, unsigned char **valueptr, int64_t *fieldlen, int64_t *valuelen);
