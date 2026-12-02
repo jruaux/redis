@@ -10,6 +10,7 @@
 #include "server.h"
 #include "endianconv.h"
 #include "stream.h"
+#include "expr.h"
 #include "xxhash.h"
 #include <string.h>
 
@@ -2235,16 +2236,6 @@ void streamPropagateConsumerCreation(client *c, robj *key, robj *groupname, sds 
     decrRefCount(argv[4]);
 }
 
-/* Returns non-zero if the MAXSIZE byte budget has been reached. 'maxsize' is the
- * budget (0 = no limit) and 'emitted' the entries emitted so far; the budget is
- * only enforced after at least one entry, so a single oversized message can still
- * exceed it. 'maxsize' already includes the output-bytes baseline (output bytes at
- * serve-start), so earlier commands in the same MULTI/EXEC don't count; outside a
- * transaction the baseline is 0. */
-static inline int streamReplyMaxsizeReached(client *c, long long maxsize, size_t emitted) {
-    return maxsize && emitted > 0 && c->net_output_bytes_curr_cmd >= (size_t)maxsize;
-}
-
 /* Return the milliseconds elapsed from 't' to 'now', or 0 if 't' is not in
  * the past. 't' is later than 'now' after the wall clock goes back. The RDB
  * loader rejects negative times, but the difference is still saturated at
@@ -3145,6 +3136,7 @@ void xreadGenericCommand(client *c, const int filtering) {
     robj *consumername = NULL;
     size_t old_alloc = 0;
     robj *filter = NULL;    /* FILTER expression, if any. */
+    exprstate *filter_expr = NULL; /* The expression, once compiled. */
     long long maxscan = 0;  /* 0 means, no MAXSCAN argument given. */
 
     /* Parse arguments. */
@@ -3288,7 +3280,8 @@ void xreadGenericCommand(client *c, const int filtering) {
         }
         /* An invalid expression is reported before anything else is looked
          * at, including the IDs and the keys. */
-        if (streamFilterCheckOrReply(c,filter) == C_ERR) return;
+        filter_expr = streamFilterCompileOrReply(c,filter);
+        if (filter_expr == NULL) return;
     }
 
     /* Parse the IDs and resolve the group name. */
@@ -3379,9 +3372,10 @@ void xreadGenericCommand(client *c, const int filtering) {
 
     /* Filtered reads have their own implementation and reply format. */
     if (filtering && filter) {
-        xreadFilteredCommand(c,filter,maxscan,count,maxcount,maxsize,
+        xreadFilteredCommand(c,filter_expr,maxscan,count,maxcount,maxsize,
                              streams_arg,streams_count,ids,has_block_timeout,
                              timeout);
+        filter_expr = NULL; /* Now owned by the filtered read. */
         goto cleanup;
     }
 
@@ -3654,6 +3648,7 @@ cleanup: /* Cleanup. */
     preventCommandPropagation(c);
     if (ids != static_ids) zfree(ids);
     zfree(groups);
+    if (filtering && filter_expr) exprFree(filter_expr);
 }
 
 void xreadCommand(client *c) {

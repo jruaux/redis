@@ -23,16 +23,6 @@
 
 #define STREAM_FILTER_DEFAULT_MAXSCAN 1000
 
-static exprstate *streamFilterCompileOrReply(client *c, robj *expr);
-
-/* Check that the FILTER expression in 'filter' is valid. On error C_ERR is
- * returned after replying to the client. */
-int streamFilterCheckOrReply(client *c, robj *filter) {
-    exprstate *es = streamFilterCompileOrReply(c,filter);
-    if (es == NULL) return C_ERR;
-    exprFree(es);
-    return C_OK;
-}
 
 /* What stopped the search of the next matching entry. */
 #define SF_MATCH 0  /* An entry matched: its fields are ready to be emitted. */
@@ -41,7 +31,7 @@ int streamFilterCheckOrReply(client *c, robj *filter) {
 
 /* Compile the FILTER expression in 'expr'. On error NULL is returned after
  * replying to the client. */
-static exprstate *streamFilterCompileOrReply(client *c, robj *expr) {
+exprstate *streamFilterCompileOrReply(client *c, robj *expr) {
     char *str = expr->ptr;
     size_t len = sdslen(str);
 
@@ -174,13 +164,6 @@ static int streamFilterScanNext(streamFilterScan *scan, streamID *id) {
         }
         streamFilterScanSkipEntry(scan);
     }
-}
-
-static void addReplyStreamID(client *c, streamID *id) {
-    char buf[64];
-    int len = snprintf(buf,sizeof(buf),"%llu-%llu",
-                       (unsigned long long)id->ms,(unsigned long long)id->seq);
-    addReplyBulkCBuffer(c,buf,len);
 }
 
 /* Emit the entry streamFilterScanNext() stopped at, in the same format of
@@ -403,8 +386,7 @@ static void xreadFilteredServe(client *c, streamFilterRead *fr) {
         /* A cumulative limit already reached leaves the next streams
          * unvisited. */
         if ((fr->maxcount && total >= (size_t)fr->maxcount) ||
-            (maxsize && total > 0 &&
-             c->net_output_bytes_curr_cmd >= (size_t)maxsize))
+            streamReplyMaxsizeReached(c,maxsize,total))
         {
             limited = 1;
             break;
@@ -429,8 +411,7 @@ static void xreadFilteredServe(client *c, streamFilterRead *fr) {
                                   &fr->budget,fr->ids+i);
             while (1) {
                 if ((limit && emitted == limit) ||
-                    (maxsize && total+emitted > 0 &&
-                     c->net_output_bytes_curr_cmd >= (size_t)maxsize))
+                    streamReplyMaxsizeReached(c,maxsize,total+emitted))
                 {
                     limited = 1;
                     break;
@@ -492,19 +473,17 @@ static void xreadFilteredServe(client *c, streamFilterRead *fr) {
     streamFilterReadFree(fr);
 }
 
-/* First execution of an XREAD with the FILTER option: 'ids' are the IDs
+/* First execution of an XREAD with the FILTER option: 'expr' is the compiled
+ * expression, that the function takes the ownership of, 'ids' are the IDs
  * given for each stream, with the special ones already resolved, and the
  * keys were checked to be streams or missing. 'maxscan' is 0 if MAXSCAN
  * was not given. */
-void xreadFilteredCommand(client *c, robj *filter, long long maxscan,
+void xreadFilteredCommand(client *c, exprstate *expr, long long maxscan,
                           long long count, long long maxcount,
                           long long maxsize, int streams_arg,
                           int streams_count, streamID *ids, int has_block,
                           uint64_t timeout)
 {
-    exprstate *expr = streamFilterCompileOrReply(c,filter);
-    if (expr == NULL) return;
-
     streamFilterRead *fr = zmalloc(sizeof(*fr)+sizeof(streamID)*streams_count);
     fr->expr = expr;
     fr->budget = maxscan ? maxscan : STREAM_FILTER_DEFAULT_MAXSCAN;
