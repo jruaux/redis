@@ -14,12 +14,12 @@
 "LPOP key " "[count]"
 "LPOP key 3 " ""
 
-# Command with optional token arg: XRANGE key start end [COUNT count]
-"XRANGE " "key start end [COUNT count]"
-"XRANGE k 4 2 " "[COUNT count]"
-"XRANGE k 4 2 COU" "[COUNT count]"
-"XRANGE k 4 2 COUNT" "[COUNT count]"
-"XRANGE k 4 2 COUNT " "count"
+# Command with optional token args: XRANGE key start end [COUNT count] [FILTER expression] [MAXSCAN maxscan]
+"XRANGE " "key start end [COUNT count] [FILTER expression] [MAXSCAN maxscan]"
+"XRANGE k 4 2 " "[COUNT count] [FILTER expression] [MAXSCAN maxscan]"
+"XRANGE k 4 2 COU" "[COUNT count] [FILTER expression] [MAXSCAN maxscan]"
+"XRANGE k 4 2 COUNT" "[COUNT count] [FILTER expression] [MAXSCAN maxscan]"
+"XRANGE k 4 2 COUNT " "count [FILTER expression] [MAXSCAN maxscan]"
 
 # Command with optional token block arg: BITFIELD_RO key [GET encoding offset [GET encoding offset ...]]
 "BITFIELD_RO k " "[GET encoding offset [GET encoding offset ...]]"
